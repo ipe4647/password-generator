@@ -101,7 +101,7 @@ func TestAddRandomUppercase(t *testing.T) {
 
 func TestLoadWordsFromURL(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("alpha\nbeta\ngamma"))
+		w.Write([]byte("11111\talpha\n11112\tbeta\ngamma"))
 	}))
 	defer srv.Close()
 
@@ -116,7 +116,7 @@ func TestLoadWordsFromURL(t *testing.T) {
 
 func TestLoadWordsFromFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "words.txt")
-	if err := os.WriteFile(path, []byte("one\ntwo"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("11111\tone\n11112\ttwo"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	words, err := loadWordsFromFile(path)
@@ -125,6 +125,19 @@ func TestLoadWordsFromFile(t *testing.T) {
 	}
 	if _, err := loadWordsFromFile(filepath.Join(t.TempDir(), "missing.txt")); err == nil {
 		t.Error("Expected error for missing file")
+	}
+}
+
+func TestBundledWordList(t *testing.T) {
+	words, err := loadWordsFromFile("../wordlists/wordlist.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(words) != 7776 {
+		t.Errorf("Expected 7776 bundled words, got %d", len(words))
+	}
+	if words[0] != "abacus" {
+		t.Errorf("Unexpected first bundled word: %q", words[0])
 	}
 }
 

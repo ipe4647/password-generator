@@ -17,7 +17,8 @@ INSIDE_SYMBOLS: "*()_+"
 Can be run locally as a docker image or deployed in Kubernetes ([how to](https://github.com/ta1ss/password-generator/tree/main/helm)). 
 
 
-1. Prepare a wordlist and place it in `src/backend/wordlists/`
+1. The default wordlist is the EFF large wordlist (7776 words), bundled at `src/backend/wordlists/wordlist.txt`. You can replace it or set `WORDLIST_PATH` to another local or HTTP(S) wordlist.
+   The wordlist is from [EFF's Dice-Generated Passphrases](https://www.eff.org/dice) and is used under the [Creative Commons Attribution 3.0 license](https://creativecommons.org/licenses/by/3.0/us/).
 2. Modify configuration in `src/backend/values/values.yaml`
 ```yaml
 MIN_PASSWORD_LENGTH: 15          # minimum length of the password

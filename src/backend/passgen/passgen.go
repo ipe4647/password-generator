@@ -3,6 +3,7 @@ package passgen
 import (
 	cryptorand "crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math/big"
@@ -63,15 +64,22 @@ func NewPasswordGenerator(values Values) (*PasswordGenerator, error) {
 func loadWordsFromURL(url string) ([]string, error) {
 	resp, err := http.Get(url)
 	if err != nil {
-		log.Fatalf("Error fetching wordlist from URL: %v", err)
+		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("unexpected HTTP status %s", resp.Status)
+	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		log.Fatalf("Error reading wordlist from URL: %v", err)
+		return nil, err
 	}
-	log.Default().Printf("Loaded %d words from URL\n", len(strings.Split(string(data), "\n")))
-	return strings.Split(string(data), "\n"), nil
+	words := parseWordList(string(data))
+	if len(words) == 0 {
+		return nil, errors.New("wordlist contains no words")
+	}
+	log.Default().Printf("Loaded %d words from URL\n", len(words))
+	return words, nil
 }
 
 func loadWordsFromFile(filename string) ([]string, error) {
@@ -80,7 +88,42 @@ func loadWordsFromFile(filename string) ([]string, error) {
 		log.Printf("File %s not found.\n", filename)
 		return nil, err
 	}
-	return strings.Split(string(data), "\n"), nil
+	words := parseWordList(string(data))
+	if len(words) == 0 {
+		return nil, errors.New("wordlist contains no words")
+	}
+	return words, nil
+}
+
+func parseWordList(contents string) []string {
+	words := make([]string, 0)
+	for _, line := range strings.Split(contents, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) == 0 {
+			continue
+		}
+
+		word := fields[0]
+		if len(fields) >= 2 && isDiceKey(fields[0]) {
+			word = fields[1]
+		}
+		if word != "" {
+			words = append(words, word)
+		}
+	}
+	return words
+}
+
+func isDiceKey(value string) bool {
+	if len(value) != 5 {
+		return false
+	}
+	for _, char := range value {
+		if char < '1' || char > '6' {
+			return false
+		}
+	}
+	return true
 }
 
 func getSymbol(symbols string) (string, error) {
