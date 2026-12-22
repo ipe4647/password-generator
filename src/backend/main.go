@@ -2,13 +2,18 @@ package main
 
 import (
 	"crypto/tls"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
-	"os"
-
 	"net/http"
-	"passgen/passgen"
+	"net/url"
+	"os"
 	"strconv"
+	"strings"
+
+	"passgen/passgen"
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
@@ -21,6 +26,7 @@ import (
 const (
 	defaultNumPasswords = 1
 	maxNumPasswords     = 1000
+	maxMCPBodyBytes     = 1 << 20
 )
 
 var (
@@ -63,8 +69,26 @@ func setSecurityHeaders(c *gin.Context) {
 	c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; form-action 'self';")
 }
 
-func main() {
+func setupRouter() *gin.Engine {
+	r := gin.New()
+	r.Use(PrometheusMiddleware)
+	r.Use(gin.Recovery())
+	corsConfig := cors.DefaultConfig()
+	corsConfig.AllowAllOrigins = true
+	corsConfig.AddAllowHeaders("MCP-Protocol-Version")
+	r.Use(cors.New(corsConfig))
+	r.Use(setSecurityHeaders)
 
+	r.Static("/static", "./static")
+	r.GET("/json", jsonHandler)
+	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
+	r.Any("/mcp", gin.WrapH(http.HandlerFunc(mcpHTTPHandler)))
+	r.Any("/mcp/*path", gin.WrapH(http.HandlerFunc(mcpHTTPHandler)))
+
+	return r
+}
+
+func main() {
 	mode := os.Getenv("GIN_MODE")
 	if mode == "release" {
 		gin.SetMode(gin.ReleaseMode)
@@ -72,30 +96,18 @@ func main() {
 		gin.SetMode(gin.DebugMode)
 	}
 
-	r := gin.New()
-	r.Use(PrometheusMiddleware)
-	r.Use(gin.Recovery())
-	r.Use(cors.Default())
-
-	r.Use(setSecurityHeaders)
-
+	r := setupRouter()
 	r.UseH2C = true // Enable HTTP/2
-
-	r.Static("/static", "./static")
 
 	r.NoRoute(func(c *gin.Context) {
 		c.File("./index.html")
 	})
-
-	r.GET("/json", jsonHandler)
 
 	server := &http.Server{
 		Addr:         ":8080",
 		Handler:      r.Handler(),
 		TLSNextProto: make(map[string]func(*http.Server, *tls.Conn, http.Handler), 0),
 	}
-
-	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	go func() {
 		metricsRouter := gin.New()
@@ -153,6 +165,249 @@ func getEnvAsInt(key string, defaultValue int) int {
 		return defaultValue
 	}
 	return value
+}
+
+type mcpRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type mcpResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Result  any             `json:"result,omitempty"`
+	Error   *mcpError       `json:"error,omitempty"`
+}
+
+type mcpError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func isSupportedMCPProtocol(protocolVersion string) bool {
+	return protocolVersion == "2025-06-18"
+}
+
+func isAllowedMCPOrigin(origin string, host string) bool {
+	parsed, err := url.Parse(origin)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.Hostname() == "" || parsed.User != nil || parsed.Path != "" ||
+		parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	for _, allowedOrigin := range strings.Split(os.Getenv("MCP_ALLOWED_ORIGINS"), ",") {
+		if strings.EqualFold(strings.TrimSpace(allowedOrigin), parsed.Scheme+"://"+parsed.Host) {
+			return true
+		}
+	}
+	requestURL, err := url.Parse("//" + host)
+	return err == nil && requestURL.Hostname() != "" &&
+		isLoopbackHost(parsed.Hostname()) && isLoopbackHost(requestURL.Hostname())
+}
+
+func isLoopbackHost(hostname string) bool {
+	return hostname == "localhost" || hostname == "127.0.0.1" || hostname == "::1"
+}
+
+func mcpHTTPHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+
+	if origin := r.Header.Get("Origin"); origin != "" && !isAllowedMCPOrigin(origin, r.Host) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+
+	if r.Method == http.MethodGet || r.Method == http.MethodDelete {
+		w.Header().Set("Allow", "POST")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if accept := r.Header.Get("Accept"); accept != "" &&
+		!strings.Contains(accept, "*/*") &&
+		!strings.Contains(accept, "application/json") &&
+		!strings.Contains(accept, "text/event-stream") {
+		w.WriteHeader(http.StatusNotAcceptable)
+		return
+	}
+	if protocolVersion := r.Header.Get("MCP-Protocol-Version"); protocolVersion != "" && !isSupportedMCPProtocol(protocolVersion) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(mcpResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error:   &mcpError{Code: -32600, Message: "Unsupported MCP protocol version"},
+		})
+		return
+	}
+
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMCPBodyBytes))
+	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		writeMCPError(w, nil, -32700, "Parse error")
+		return
+	}
+
+	var request mcpRequest
+	if err := json.Unmarshal(body, &request); err != nil {
+		writeMCPError(w, nil, -32700, "Parse error")
+		return
+	}
+	if request.JSONRPC != "2.0" {
+		writeMCPError(w, request.ID, -32600, "Invalid Request")
+		return
+	}
+	if len(request.ID) == 0 {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+
+	switch request.Method {
+	case "initialize":
+		var params struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(request.Params, &params)
+		protocolVersion := params.ProtocolVersion
+		if !isSupportedMCPProtocol(protocolVersion) {
+			protocolVersion = "2025-06-18"
+		}
+		writeMCPResult(w, request.ID, map[string]any{
+			"protocolVersion": protocolVersion,
+			"capabilities": map[string]any{
+				"tools": map[string]any{"listChanged": false},
+			},
+			"serverInfo": map[string]any{
+				"name":    "password-generator",
+				"version": "1.0.0",
+			},
+		})
+	case "ping":
+		writeMCPResult(w, request.ID, map[string]any{})
+	case "notifications/initialized", "notifications/cancelled":
+		w.WriteHeader(http.StatusAccepted)
+	case "tools/list":
+		writeMCPResult(w, request.ID, map[string]any{
+			"tools": []map[string]any{
+				{
+					"name":        "generate_passwords",
+					"description": "Generate one or more strong passwords.",
+					"inputSchema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"num": map[string]any{
+								"type":        "integer",
+								"minimum":     1,
+								"maximum":     maxNumPasswords,
+								"default":     defaultNumPasswords,
+								"description": "Number of passwords to generate.",
+							},
+						},
+					},
+				},
+			},
+		})
+	case "tools/call":
+		handleMCPToolCall(w, request)
+	default:
+		writeMCPError(w, request.ID, -32601, "Method not found")
+	}
+}
+
+func handleMCPToolCall(w http.ResponseWriter, request mcpRequest) {
+	var params struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.Unmarshal(request.Params, &params); err != nil {
+		writeMCPError(w, request.ID, -32602, "Invalid params")
+		return
+	}
+	if params.Name != "generate_passwords" {
+		writeMCPError(w, request.ID, -32602, "Unknown tool")
+		return
+	}
+
+	numPasswords := defaultNumPasswords
+	if value, ok := params.Arguments["num"]; ok {
+		switch value := value.(type) {
+		case float64:
+			if value < 1 || value > float64(maxNumPasswords) {
+				writeMCPError(w, request.ID, -32602, "num must be between 1 and 1000")
+				return
+			}
+			if value != float64(int(value)) {
+				writeMCPError(w, request.ID, -32602, "num must be an integer")
+				return
+			}
+			numPasswords = int(value)
+		default:
+			writeMCPError(w, request.ID, -32602, "num must be an integer")
+			return
+		}
+	}
+	if numPasswords < 1 || numPasswords > maxNumPasswords {
+		writeMCPError(w, request.ID, -32602, "num must be between 1 and 1000")
+		return
+	}
+
+	passwords, err := passwordGenerator.GeneratePasswords(numPasswords)
+	if err != nil {
+		writeMCPResult(w, request.ID, map[string]any{
+			"content": []map[string]any{{"type": "text", "text": err.Error()}},
+			"isError": true,
+		})
+		return
+	}
+
+	passwordJSON, err := json.Marshal(passwords)
+	if err != nil {
+		writeMCPError(w, request.ID, -32603, "Internal error")
+		return
+	}
+	writeMCPResult(w, request.ID, map[string]any{
+		"content": []map[string]any{{
+			"type": "text",
+			"text": string(passwordJSON),
+		}},
+		"structuredContent": map[string]any{
+			"count":     len(passwords),
+			"passwords": passwords,
+		},
+	})
+}
+
+func writeMCPResult(w http.ResponseWriter, id json.RawMessage, result any) {
+	response := mcpResponse{JSONRPC: "2.0", ID: id, Result: result}
+	if len(id) == 0 {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+func writeMCPError(w http.ResponseWriter, id json.RawMessage, code int, message string) {
+	response := mcpResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Error:   &mcpError{Code: code, Message: message},
+	}
+	if len(id) == 0 {
+		response.ID = json.RawMessage("null")
+	}
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(response)
 }
 
 func jsonHandler(c *gin.Context) {
