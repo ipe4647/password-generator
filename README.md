@@ -36,6 +36,26 @@ $ docker build -t password-generator .
 $ docker run -p 8080:8080 password-generator
 ```
 
+## MCP HTTP endpoint
+
+The backend exposes a JSON-RPC MCP endpoint at `http://localhost:8080/mcp`.
+
+It provides the `generate_passwords` tool, with an optional `num` argument from 1 to 1000:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "generate_passwords",
+    "arguments": {"num": 5}
+  }
+}
+```
+
+For browser clients on a non-loopback origin, configure `MCP_ALLOWED_ORIGINS` as a comma-separated list of exact origins (scheme and host, without a path). The endpoint rejects unconfigured external origins even when the `Origin` matches the request's `Host`.
+
 
 ## Testing
 

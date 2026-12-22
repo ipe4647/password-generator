@@ -12,7 +12,7 @@ import (
 )
 
 func TestHandlers(t *testing.T) {
-	router := setupRouter()
+	router := setupTestRouter()
 	server := httptest.NewServer(router)
 	defer server.Close()
 
@@ -46,7 +46,7 @@ func TestHandlers(t *testing.T) {
 	}
 }
 
-func setupRouter() *gin.Engine {
+func setupTestRouter() *gin.Engine {
 	r := gin.New()
 	r.Use(PrometheusMiddleware)
 	r.Use(gin.Recovery())
@@ -95,7 +95,7 @@ func TestLoadValuesEnvOverride(t *testing.T) {
 }
 
 func TestJSONHandlerNum(t *testing.T) {
-	router := setupRouter()
+	router := setupTestRouter()
 	cases := map[string]int{"": 1, "?num=5": 5, "?num=0": 1, "?num=abc": 1, "?num=1001": 1}
 	for q, want := range cases {
 		w := httptest.NewRecorder()
@@ -123,4 +123,198 @@ func TestSetSecurityHeaders(t *testing.T) {
 		!strings.Contains(w.Header().Get("Content-Security-Policy"), "default-src 'self'") {
 		t.Errorf("Missing security headers: %v", w.Header())
 	}
+}
+
+func TestMCPHTTP(t *testing.T) {
+	router := setupRouter()
+
+	tests := []struct {
+		name  string
+		body  string
+		check func(*testing.T, map[string]any)
+	}{
+		{
+			name: "initialize",
+			body: `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`,
+			check: func(t *testing.T, response map[string]any) {
+				result := response["result"].(map[string]any)
+				if result["protocolVersion"] != "2025-03-26" {
+					t.Errorf("Unexpected protocol version: %v", result["protocolVersion"])
+				}
+			},
+		},
+		{
+			name: "list tools",
+			body: `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
+			check: func(t *testing.T, response map[string]any) {
+				result := response["result"].(map[string]any)
+				tools := result["tools"].([]any)
+				if len(tools) != 1 {
+					t.Fatalf("Expected 1 tool, got %d", len(tools))
+				}
+				if tools[0].(map[string]any)["name"] != "generate_passwords" {
+					t.Errorf("Unexpected tool: %v", tools[0])
+				}
+			},
+		},
+		{
+			name: "call tool",
+			body: `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"generate_passwords","arguments":{"num":3}}}`,
+			check: func(t *testing.T, response map[string]any) {
+				result := response["result"].(map[string]any)
+				structured := result["structuredContent"].(map[string]any)
+				passwords := structured["passwords"].([]any)
+				if len(passwords) != 3 {
+					t.Errorf("Expected 3 passwords, got %d", len(passwords))
+				}
+			},
+		},
+		{
+			name: "invalid count",
+			body: `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"generate_passwords","arguments":{"num":1001}}}`,
+			check: func(t *testing.T, response map[string]any) {
+				if response["error"] == nil {
+					t.Error("Expected JSON-RPC error")
+				}
+			},
+		},
+		{
+			name: "string count",
+			body: `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"generate_passwords","arguments":{"num":"3"}}}`,
+			check: func(t *testing.T, response map[string]any) {
+				if response["error"] == nil {
+					t.Error("Expected JSON-RPC error")
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", "/mcp", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("Expected status 200, got %d", w.Code)
+			}
+			var response map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			tc.check(t, response)
+		})
+	}
+}
+
+func TestMCPHTTPValidation(t *testing.T) {
+	router := setupRouter()
+
+	t.Run("rejects disallowed origin", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		req.Header.Set("Origin", "https://evil.example")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("Expected 403, got %d", w.Code)
+		}
+	})
+
+	t.Run("rejects loopback origin with hostile host", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "http://evil.example/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		req.Header.Set("Origin", "http://localhost:8080")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("Expected 403, got %d", w.Code)
+		}
+	})
+
+	t.Run("rejects matching hostile origin and host", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "https://evil.example/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		req.Header.Set("Origin", "https://evil.example")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("Expected 403, got %d", w.Code)
+		}
+	})
+
+	t.Run("allows explicitly configured origin", func(t *testing.T) {
+		t.Setenv("MCP_ALLOWED_ORIGINS", "https://app.example")
+		req := httptest.NewRequest("POST", "https://app.example/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		req.Header.Set("Origin", "https://app.example")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Errorf("Expected 200, got %d", w.Code)
+		}
+	})
+
+	t.Run("allows loopback origins on different ports", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "http://localhost:8080/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		req.Header.Set("Origin", "http://localhost:3000")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Errorf("Expected 200, got %d", w.Code)
+		}
+	})
+
+	t.Run("rejects unsupported protocol header", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		req.Header.Set("MCP-Protocol-Version", "1999-01-01")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("Expected 400, got %d", w.Code)
+		}
+	})
+
+	t.Run("accepts notification", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusAccepted {
+			t.Errorf("Expected 202, got %d", w.Code)
+		}
+		if w.Body.Len() != 0 {
+			t.Errorf("Expected empty notification response, got %q", w.Body.String())
+		}
+	})
+
+	t.Run("accepts unknown notification without a response", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/progress","params":{}}`))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusAccepted || w.Body.Len() != 0 {
+			t.Errorf("Expected empty 202 response, got %d %q", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("get is method not allowed", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/mcp", nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusMethodNotAllowed {
+			t.Errorf("Expected 405, got %d", w.Code)
+		}
+		if w.Header().Get("Allow") != "POST" {
+			t.Errorf("Expected Allow POST, got %q", w.Header().Get("Allow"))
+		}
+	})
+
+	t.Run("invalid JSON-RPC request", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"1.0","id":1,"method":"ping"}`))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		var response map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		errObject, ok := response["error"].(map[string]any)
+		if !ok || errObject["code"] != float64(-32600) {
+			t.Errorf("Expected Invalid Request error, got %v", response)
+		}
+	})
 }
