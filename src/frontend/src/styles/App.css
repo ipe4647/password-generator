@@ -8,7 +8,7 @@
   -moz-osx-font-smoothing: grayscale;
   font-optical-sizing: auto;
   --ink: #202b3c;
-  --muted: #788397;
+  --muted: #596579;
   --accent: #5546d7;
   --line: #e8ebf2;
 }
@@ -171,7 +171,7 @@ body {
   position: absolute;
   top: 50%;
   right: 12px;
-  color: #929bad;
+  color: #596579;
   font-size: 11px;
   transform: translateY(-50%);
   pointer-events: none;
@@ -182,7 +182,7 @@ body {
 }
 
 .table-card {
-  overflow: hidden;
+  overflow-x: auto;
   border: 1px solid var(--line);
   border-radius: 16px;
   background: #fff;
