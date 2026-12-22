@@ -187,12 +187,7 @@ type mcpError struct {
 }
 
 func isSupportedMCPProtocol(protocolVersion string) bool {
-	switch protocolVersion {
-	case "2025-06-18", "2025-03-26", "2024-11-05":
-		return true
-	default:
-		return false
-	}
+	return protocolVersion == "2025-06-18"
 }
 
 func isAllowedMCPOrigin(origin string, host string) bool {

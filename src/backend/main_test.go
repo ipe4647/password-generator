@@ -134,11 +134,21 @@ func TestMCPHTTP(t *testing.T) {
 		check func(*testing.T, map[string]any)
 	}{
 		{
-			name: "initialize",
+			name: "initialize with older version",
 			body: `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`,
 			check: func(t *testing.T, response map[string]any) {
 				result := response["result"].(map[string]any)
-				if result["protocolVersion"] != "2025-03-26" {
+				if result["protocolVersion"] != "2025-06-18" {
+					t.Errorf("Unexpected protocol version: %v", result["protocolVersion"])
+				}
+			},
+		},
+		{
+			name: "initialize with supported version",
+			body: `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+			check: func(t *testing.T, response map[string]any) {
+				result := response["result"].(map[string]any)
+				if result["protocolVersion"] != "2025-06-18" {
 					t.Errorf("Unexpected protocol version: %v", result["protocolVersion"])
 				}
 			},
@@ -304,15 +314,25 @@ func TestMCPHTTPValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects unsupported protocol header", func(t *testing.T) {
-		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
-		req.Header.Set("MCP-Protocol-Version", "1999-01-01")
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
-		if w.Code != http.StatusBadRequest {
-			t.Errorf("Expected 400, got %d", w.Code)
-		}
-	})
+	for _, tc := range []struct {
+		version string
+		status  int
+	}{
+		{"2025-06-18", http.StatusOK},
+		{"2025-03-26", http.StatusBadRequest},
+		{"2024-11-05", http.StatusBadRequest},
+		{"1999-01-01", http.StatusBadRequest},
+	} {
+		t.Run("protocol header "+tc.version, func(t *testing.T) {
+			req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+			req.Header.Set("MCP-Protocol-Version", tc.version)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != tc.status {
+				t.Errorf("Expected %d, got %d", tc.status, w.Code)
+			}
+		})
+	}
 
 	t.Run("accepts notification", func(t *testing.T) {
 		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`))
