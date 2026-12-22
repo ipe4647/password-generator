@@ -103,9 +103,12 @@ function App() {
     };
 
     return (
-        <div className="container mt-5 ">
-            <div className="header text-center">
-                <h1>Password Generator</h1>
+        <main className="container generator-shell">
+            <div className="header page-header">
+                <div>
+                    <p className="eyebrow">A little more memorable</p>
+                    <h1>Password Generator</h1>
+                </div>
                 <div className="nav-links">
                     <NavLink to="/help" className="custom-link">
                         Help
@@ -119,10 +122,18 @@ function App() {
 
             <hr className="my-0" />
 
-            <form id="numForm" className="password-input" onSubmit={handleFormSubmit}>
-                <div className="row">
-                    <div className="col-md-4">
-                        <div className="form-group">
+            <section className="generator-panel" aria-label="Generate passwords">
+                <div className="panel-heading">
+                    <div>
+                        <h2>Your passwords, at a glance</h2>
+                        <p>Choose how many memorable passwords to generate.</p>
+                    </div>
+                    <span className="panel-icon" aria-hidden="true">✳</span>
+                </div>
+                <form id="numForm" className="password-input" onSubmit={handleFormSubmit}>
+                    <div className="form-group">
+                        <label htmlFor="num">Number of passwords</label>
+                        <div className="input-wrap">
                             <input
                                 type="number"
                                 id="num"
@@ -132,18 +143,18 @@ function App() {
                                 value={num}
                                 onChange={handleNumInputChange}
                                 className={`form-control ${isInputValid ? "" : "is-invalid"}`}
-                                placeholder="Number of Passwords (1 - 1000)"
+                                aria-describedby="numHint"
                             />
+                            <span id="numHint" className="input-hint">1–1000</span>
                         </div>
                     </div>
-                </div>
-            </form>
+                </form>
+            </section>
 
-
-            <div className="mt-3 ">
-                {isLoading ? <p>Loading...</p> : <PasswordTable passwords={passwords} />}
-            </div>
-        </div>
+            <section className="results-section" aria-label="Generated passwords">
+                {isLoading ? <p className="loading-message">Finding the right words…</p> : <PasswordTable passwords={passwords} />}
+            </section>
+        </main>
     );
 }
 

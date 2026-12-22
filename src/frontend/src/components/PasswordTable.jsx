@@ -27,36 +27,42 @@ function PasswordTable({ passwords }) {
     const originalPasswords = passwords.map(password => password.Original);
 
     return (
-        <div>
+        <div className="table-card">
             {copyNotification && (
             <div className={`copy-notification ${copyNotification ? 'show' : ''}`}>
                 {copyNotification}
             </div>
             )}
-            <table>
+            <table className="password-table">
                 <thead>
                     <tr>
                         <th className="generated">
-                            Password
-                            <span
+                            <span>Password</span>
+                            <button
+                                type="button"
                                 className="copy-icon"
+                                aria-label="Copy generated passwords"
+                                title="Copy generated passwords"
                                 onClick={() => handleCopyClick(generatedPasswords)}
                                 onMouseEnter={() => setHighlightedColumn('generated')}
                                 onMouseLeave={() => setHighlightedColumn(null)}
                             >
                                 &#128203;
-                            </span>
+                            </button>
                         </th>
                         <th className="original">
-                            Original
-                            <span
+                            <span>Original</span>
+                            <button
+                                type="button"
                                 className="copy-icon"
+                                aria-label="Copy original passwords"
+                                title="Copy original passwords"
                                 onClick={() => handleCopyClick(originalPasswords)}
                                 onMouseEnter={() => setHighlightedColumn('original')}
                                 onMouseLeave={() => setHighlightedColumn(null)}
                             >
                                 &#128203;
-                            </span>
+                            </button>
                         </th>
                     </tr>
                 </thead>

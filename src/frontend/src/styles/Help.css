@@ -1,41 +1,48 @@
-body {
-    font-family: Arial, sans-serif;
+.help-content {
+  display: grid;
+  gap: 14px;
+  margin-top: 30px;
 }
-h1 {
-    font-size: 20px;
+
+.help-intro {
+  margin: 0 0 4px;
+  color: #596579;
+  font-size: 14px;
 }
-table {
-    width: 100%;
-    border-collapse: collapse;
-    margin-top: 20px;
+
+.help-card {
+  padding: 22px 24px;
+  border: 1px solid #e8ebf2;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(37, 45, 80, 0.035);
 }
-th, td {
-    border: 1px solid #ccc;
-    text-align: left;
-    padding: 8px;
+
+.help-card p {
+  margin: 0 0 14px;
+  color: #354156;
+  font-size: 14px;
+  line-height: 1.65;
 }
-th {
-    background-color: #f2f2f2;
+
+.help-card code {
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: #f2f1ff;
+  color: #5143c3;
+  font-size: 0.92em;
 }
-tr:hover {
-    background-color: #f5f5f5;
+
+.help-card .custom-link-url code {
+  overflow-wrap: anywhere;
 }
-.copy-icon {
-    cursor: pointer;
-    margin-left: 10px;
-}
-.highlight {
-    background-color: #f5f5f5;
-}
-.header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-}
-.nav-links {
-    display: flex;
-    gap: 10px;
-}
-.rootlink, .json-link {
-    font-size: 16px;
+
+@media (max-width: 640px) {
+  .help-content {
+    margin-top: 22px;
+  }
+
+  .help-card {
+    padding: 18px;
+  }
 }
