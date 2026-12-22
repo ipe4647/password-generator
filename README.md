@@ -39,6 +39,7 @@ $ docker run -p 8080:8080 password-generator
 ## MCP HTTP endpoint
 
 The backend exposes a JSON-RPC MCP endpoint at `http://localhost:8080/mcp`.
+MCP request bodies are limited to 1 MiB.
 
 It provides the `generate_passwords` tool, with an optional `num` argument from 1 to 1000:
 

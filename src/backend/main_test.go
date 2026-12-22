@@ -210,6 +210,47 @@ func TestMCPHTTP(t *testing.T) {
 func TestMCPHTTPValidation(t *testing.T) {
 	router := setupRouter()
 
+	t.Run("limits request body size", func(t *testing.T) {
+		body := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+		for _, tc := range []struct {
+			name   string
+			size   int
+			status int
+		}{
+			{"at limit", maxMCPBodyBytes, http.StatusOK},
+			{"over limit", maxMCPBodyBytes + 1, http.StatusRequestEntityTooLarge},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := httptest.NewRequest("POST", "/mcp", strings.NewReader(body+strings.Repeat(" ", tc.size-len(body))))
+				req.ContentLength = -1
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				if w.Code != tc.status {
+					t.Errorf("Expected %d, got %d", tc.status, w.Code)
+				}
+			})
+		}
+	})
+
+	t.Run("allows protocol version in CORS preflight", func(t *testing.T) {
+		req := httptest.NewRequest("OPTIONS", "http://localhost:8080/mcp", nil)
+		req.Header.Set("Origin", "http://localhost:3000")
+		req.Header.Set("Access-Control-Request-Method", "POST")
+		req.Header.Set("Access-Control-Request-Headers", "content-type,mcp-protocol-version")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("Expected 204, got %d", w.Code)
+		}
+		headers := strings.ToLower(w.Header().Get("Access-Control-Allow-Headers"))
+		if !strings.Contains(headers, "mcp-protocol-version") || !strings.Contains(headers, "content-type") {
+			t.Errorf("Expected allowed headers, got %q", headers)
+		}
+		if w.Header().Get("Access-Control-Allow-Origin") != "*" {
+			t.Errorf("Expected wildcard CORS origin, got %q", w.Header().Get("Access-Control-Allow-Origin"))
+		}
+	})
+
 	t.Run("rejects disallowed origin", func(t *testing.T) {
 		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 		req.Header.Set("Origin", "https://evil.example")
@@ -241,13 +282,15 @@ func TestMCPHTTPValidation(t *testing.T) {
 	})
 
 	t.Run("allows explicitly configured origin", func(t *testing.T) {
-		t.Setenv("MCP_ALLOWED_ORIGINS", "https://app.example")
-		req := httptest.NewRequest("POST", "https://app.example/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
-		req.Header.Set("Origin", "https://app.example")
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Errorf("Expected 200, got %d", w.Code)
+		t.Setenv("MCP_ALLOWED_ORIGINS", "https://app.example, http://localhost:3000")
+		for _, origin := range []string{"https://app.example", "http://localhost:3000"} {
+			req := httptest.NewRequest("POST", "https://api.example/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+			req.Header.Set("Origin", origin)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Errorf("Origin %q: expected 200, got %d", origin, w.Code)
+			}
 		}
 	})
 

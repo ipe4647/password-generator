@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -25,6 +26,7 @@ import (
 const (
 	defaultNumPasswords = 1
 	maxNumPasswords     = 1000
+	maxMCPBodyBytes     = 1 << 20
 )
 
 var (
@@ -71,7 +73,10 @@ func setupRouter() *gin.Engine {
 	r := gin.New()
 	r.Use(PrometheusMiddleware)
 	r.Use(gin.Recovery())
-	r.Use(cors.Default())
+	corsConfig := cors.DefaultConfig()
+	corsConfig.AllowAllOrigins = true
+	corsConfig.AddAllowHeaders("MCP-Protocol-Version")
+	r.Use(cors.New(corsConfig))
 	r.Use(setSecurityHeaders)
 
 	r.Static("/static", "./static")
@@ -197,23 +202,14 @@ func isAllowedMCPOrigin(origin string, host string) bool {
 		parsed.RawQuery != "" || parsed.Fragment != "" {
 		return false
 	}
-	requestURL, err := url.Parse("//" + host)
-	if err != nil || requestURL.Hostname() == "" {
-		return false
-	}
-	if isLoopbackHost(parsed.Hostname()) {
-		return isLoopbackHost(requestURL.Hostname())
-	}
-	if !strings.EqualFold(parsed.Host, requestURL.Host) {
-		return false
-	}
-
 	for _, allowedOrigin := range strings.Split(os.Getenv("MCP_ALLOWED_ORIGINS"), ",") {
 		if strings.EqualFold(strings.TrimSpace(allowedOrigin), parsed.Scheme+"://"+parsed.Host) {
 			return true
 		}
 	}
-	return false
+	requestURL, err := url.Parse("//" + host)
+	return err == nil && requestURL.Hostname() != "" &&
+		isLoopbackHost(parsed.Hostname()) && isLoopbackHost(requestURL.Hostname())
 }
 
 func isLoopbackHost(hostname string) bool {
@@ -256,8 +252,13 @@ func mcpHTTPHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMCPBodyBytes))
 	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
 		writeMCPError(w, nil, -32700, "Parse error")
 		return
 	}
